@@ -586,10 +586,11 @@ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
 	return ret;
 }
 
-extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd);
+extern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr,
+				size_t *count_ptr);
 SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
-	(void)ksu_handle_sys_read(fd);
+	(void)ksu_handle_sys_read(fd, &buf, &count);
 	return ksys_read(fd, buf, count);
 }
 
