@@ -1,8 +1,8 @@
-name: Build Kernel (KernelSU-Next v1.1.1)
+name: Build Kernel (KernelSU-Next v1.1.1 + SUSFS v1.5.5)
 
 # Manual only. No push / pull_request / schedule triggers.
 # The tree itself is KernelSU-Next v1.1.1 only (submodule KernelSU
-# pinned to v1.1.1, single manager, SUSFS off).
+# pinned to v1.1.1, single manager, SUSFS v1.5.5).
 on:
   workflow_dispatch:
     inputs:
@@ -70,7 +70,7 @@ jobs:
           make O=out "${DEFCONFIG}"
           grep -qx 'CONFIG_KSU=y' out/.config
           ! grep -q '^CONFIG_KSU_KPROBES_HOOK=y' out/.config
-          ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          grep -qx 'CONFIG_KSU_SUSFS=y' out/.config
           ! grep -q 'CONFIG_KSU_MULTI_MANAGER' out/.config
           grep -E '^CONFIG_KSU' out/.config || true
           make -j"$(nproc)" O=out \
@@ -104,7 +104,7 @@ jobs:
           ## AnyKernel setup
           # begin properties
           properties() { '
-          kernel.string=LKGeek sdm660 (${DEVICE}) KernelSU-Next v1.1.1
+          kernel.string=LKGeek sdm660 (${DEVICE}) KernelSU-Next v1.1.1 + SUSFS v1.5.5
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -128,13 +128,13 @@ jobs:
           write_boot;
           ## end install
           EOF
-          zip -r9 "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-AnyKernel3.zip" . -x '*.git*'
-          ls -lh "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-AnyKernel3.zip"
+          zip -r9 "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-susfs155-AnyKernel3.zip" . -x '*.git*'
+          ls -lh "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-susfs155-AnyKernel3.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LKGeek-${{ inputs.device }}-ksunext-v1.1.1-${{ github.run_number }}
+          name: LKGeek-${{ inputs.device }}-ksunext-v1.1.1-susfs155-${{ github.run_number }}
           path: artifact/
           if-no-files-found: error
           retention-days: 30
