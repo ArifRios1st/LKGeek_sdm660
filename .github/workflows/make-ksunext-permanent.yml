@@ -1,0 +1,162 @@
+name: Make KernelSU-Next v1.1.1 permanent
+
+# One-off, manual only. Replaces the BakaSU submodule with
+# KernelSU-Next v1.1.1 in the tree itself and pushes the commit.
+# Delete this workflow after it has run successfully.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  permanent:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      KSUNEXT_COMMIT: 0d6bdc6364cbfc73517dcfdf7ab23b0ba8045553
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Replace BakaSU with KernelSU-Next v1.1.1 in tree
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$(git ls-tree HEAD KernelSU | awk '{print $3}')" = "${KSUNEXT_COMMIT}" ]; then
+            echo "Already permanent, nothing to do."
+            exit 0
+          fi
+          # Swap the submodule: BakaSU out, KernelSU-Next v1.1.1 in.
+          git rm -f KernelSU
+          rm -rf .git/modules/KernelSU KernelSU
+          git submodule add -f https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
+          git -C KernelSU checkout -q v1.1.1
+          test "$(git -C KernelSU rev-parse HEAD)" = "${KSUNEXT_COMMIT}"
+          # Drop the BakaSU overlay; keep only symlinks that resolve
+          # into KernelSU-Next's kernel/ directory.
+          rm -f drivers/kernelsu/Kbuild drivers/kernelsu/susfs_compat.mk
+          rm -rf drivers/kernelsu/feature
+          find drivers/kernelsu -xtype l -delete
+          # KernelSU-Next is a flat layout: link every source file.
+          for f in KernelSU/kernel/*.c KernelSU/kernel/*.h; do
+            ln -s "../../$f" "drivers/kernelsu/$(basename "$f")"
+          done
+          # Real Makefile (not a symlink) so KSU_VERSION can be pinned:
+          # the symlink layout defeats the Makefile's git version probe.
+          cp KernelSU/kernel/Makefile drivers/kernelsu/Makefile.real
+          rm drivers/kernelsu/Makefile
+          mv drivers/kernelsu/Makefile.real drivers/kernelsu/Makefile
+          sed -i 's/-DKSU_VERSION=11998/-DKSU_VERSION=12851/' drivers/kernelsu/Makefile
+          grep -q 'KSU_VERSION=12851' drivers/kernelsu/Makefile
+          ls -la drivers/kernelsu
+          python3 - <<'PYEOF'
+          #!/usr/bin/env python3
+          """Adapt LKGeek (BakaSU/SUSFS 2.1 hooks) to KernelSU-Next v1.1.1.
+
+          Run from the kernel source root after KernelSU/ has been replaced with
+          KernelSU-Next v1.1.1. Every replacement is asserted: if upstream changes
+          a hook, this fails loudly instead of silently building a broken kernel.
+          """
+          import pathlib
+          import sys
+
+
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              text = p.read_text()
+              if old not in text:
+                  sys.exit(f"PATCH FAILED: {path}: pattern not found:\n{old}")
+              p.write_text(text.replace(old, new, 1))
+              print(f"patched {path}")
+
+
+          # BakaSU: ksu_handle_sys_read(fd)
+          # KernelSU-Next v1.1.1: ksu_handle_sys_read(fd, &buf, &count)
+          sub(
+              "fs/read_write.c",
+              "extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd);",
+              "extern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr,\n"
+              "\t\t\t\tsize_t *count_ptr);",
+          )
+          sub(
+              "fs/read_write.c",
+              "\t(void)ksu_handle_sys_read(fd);",
+              "\t(void)ksu_handle_sys_read(fd, &buf, &count);",
+          )
+
+          # KernelSU-Next v1.1.1 has no ksu_handle_setresuid; it uses the LSM
+          # security hook (CONFIG_KSU_LSM_SECURITY_HOOKS, default y).
+          sub(
+              "kernel/sys.c",
+              "extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n\n",
+              "",
+          )
+          sub("kernel/sys.c", "\t(void)ksu_handle_setresuid(ruid, euid, suid);\n\n", "")
+
+          # KernelSU-Next v1.1.1 has no reboot supercall hook; it uses prctl.
+          sub(
+              "kernel/reboot.c",
+              "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n\n",
+              "",
+          )
+          sub(
+              "kernel/reboot.c",
+              "\tif (system_state == SYSTEM_RUNNING) {\n"
+              "\t\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "\t}\n",
+              "",
+          )
+
+          # SUSFS kstat hook; SUSFS is disabled with KernelSU-Next v1.1.1.
+          sub(
+              "fs/stat.c",
+              "extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);\n\n",
+              "",
+          )
+          sub("fs/stat.c", "\t\tksu_handle_vfs_fstat(fd, &stat->size);\n", "")
+
+          # The v1.1.1 Makefile only computes KSU_VERSION from git when it can find
+          # ../.git relative to drivers/kernelsu, which the symlink layout defeats;
+          # otherwise it falls back to 11998. Pin the real value:
+          # 10000 + rev-list --count v1.1.1 (2651) + 200 = 12851.
+          sub(
+              "KernelSU/kernel/Makefile",
+              "ccflags-y += -DKSU_VERSION=11998",
+              "ccflags-y += -DKSU_VERSION=12851",
+          )
+
+          print("KernelSU-Next v1.1.1 hook patch OK")
+          PYEOF
+          # Manual hooks are in the source; kprobes hook off, SUSFS off.
+          for d in whyred tulip wayne; do
+            printf '\nCONFIG_KSU=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n' \
+              >> "arch/arm64/configs/vendor/${d}-perf_defconfig"
+          done
+          cat > drivers/kernelsu/README.lkgeek <<'EOF'
+          LKGeek KernelSU-Next v1.1.1 integration
+          ========================================
+
+          KernelSU is KernelSU-Next v1.1.1 only (submodule KernelSU,
+          pinned to 0d6bdc6364cbfc73517dcfdf7ab23b0ba8045553). The only
+          supported manager is the KernelSU-Next v1.1.1 manager
+          (single signature, no multi-manager). Initialize with
+          git submodule update --init KernelSU before building.
+
+          drivers/kernelsu/ contains symlinks into KernelSU/kernel/
+          plus a real Makefile with KSU_VERSION pinned to 12851
+          (the symlink layout defeats the upstream git version probe,
+          which would otherwise fall back to 11998).
+
+          Manual hooks are used (CONFIG_KSU=y, KSU_KPROBES_HOOK off).
+          SUSFS is disabled: the kernel-side SUSFS is v2.1.0, which
+          KernelSU-Next v1.1.1 does not support.
+          EOF
+          git add -A
+          git status --short
+          git commit -m "Replace BakaSU with KernelSU-Next v1.1.1 (permanent, single manager)"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
