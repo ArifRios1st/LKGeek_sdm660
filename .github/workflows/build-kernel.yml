@@ -10,7 +10,7 @@ on:
         description: "Device (defconfig: vendor/<device>-perf_defconfig)"
         required: true
         type: choice
-        default: whyred
+        default: wayne
         options:
           - whyred
           - tulip
