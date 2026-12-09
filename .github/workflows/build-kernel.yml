@@ -1,4 +1,4 @@
-name: Build Kernel
+name: Build Kernel (KernelSU-Next v1.1.1)
 
 # Manual only. No push / pull_request / schedule triggers.
 on:
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ inputs.device }})
+    name: Build (${{ inputs.device }}, KernelSU-Next v1.1.1)
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
@@ -36,12 +36,107 @@ jobs:
       ARCH: arm64
       SUBARCH: arm64
       CLANG_VERSION: r416183b
+      # KernelSU-Next v1.1.1 tag commit; the only supported manager is
+      # the KernelSU-Next v1.1.1 manager (single signature, no multi-manager).
+      KSUNEXT_COMMIT: 0d6bdc6364cbfc73517dcfdf7ab23b0ba8045553
     steps:
-      - name: Checkout (with KernelSU submodule)
+      - name: Checkout (no BakaSU submodule)
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          submodules: recursive
+          submodules: false
+
+      - name: Replace BakaSU with KernelSU-Next v1.1.1
+        run: |
+          rm -rf KernelSU
+          git clone --depth=1 --branch v1.1.1 \
+            https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
+          test "$(git -C KernelSU rev-parse HEAD)" = "${KSUNEXT_COMMIT}"
+          # Drop the BakaSU overlay in drivers/kernelsu; the remaining
+          # symlinks (Kconfig, Makefile, LICENSE, selinux, include)
+          # resolve into KernelSU-Next's kernel/ directory.
+          rm -f drivers/kernelsu/Kbuild drivers/kernelsu/susfs_compat.mk
+          rm -rf drivers/kernelsu/feature
+          find drivers/kernelsu -xtype l -delete
+          ls -la drivers/kernelsu
+          python3 - <<'PYEOF'
+          #!/usr/bin/env python3
+          """Adapt LKGeek (BakaSU/SUSFS 2.1 hooks) to KernelSU-Next v1.1.1.
+
+          Run from the kernel source root after KernelSU/ has been replaced with
+          KernelSU-Next v1.1.1. Every replacement is asserted: if upstream changes
+          a hook, this fails loudly instead of silently building a broken kernel.
+          """
+          import pathlib
+          import sys
+
+
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              text = p.read_text()
+              if old not in text:
+                  sys.exit(f"PATCH FAILED: {path}: pattern not found:\n{old}")
+              p.write_text(text.replace(old, new, 1))
+              print(f"patched {path}")
+
+
+          # BakaSU: ksu_handle_sys_read(fd)
+          # KernelSU-Next v1.1.1: ksu_handle_sys_read(fd, &buf, &count)
+          sub(
+              "fs/read_write.c",
+              "extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd);",
+              "extern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr,\n"
+              "\t\t\t\tsize_t *count_ptr);",
+          )
+          sub(
+              "fs/read_write.c",
+              "\t(void)ksu_handle_sys_read(fd);",
+              "\t(void)ksu_handle_sys_read(fd, &buf, &count);",
+          )
+
+          # KernelSU-Next v1.1.1 has no ksu_handle_setresuid; it uses the LSM
+          # security hook (CONFIG_KSU_LSM_SECURITY_HOOKS, default y).
+          sub(
+              "kernel/sys.c",
+              "extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n\n",
+              "",
+          )
+          sub("kernel/sys.c", "\t(void)ksu_handle_setresuid(ruid, euid, suid);\n\n", "")
+
+          # KernelSU-Next v1.1.1 has no reboot supercall hook; it uses prctl.
+          sub(
+              "kernel/reboot.c",
+              "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n\n",
+              "",
+          )
+          sub(
+              "kernel/reboot.c",
+              "\tif (system_state == SYSTEM_RUNNING) {\n"
+              "\t\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "\t}\n",
+              "",
+          )
+
+          # SUSFS kstat hook; SUSFS is disabled with KernelSU-Next v1.1.1.
+          sub(
+              "fs/stat.c",
+              "extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);\n\n",
+              "",
+          )
+          sub("fs/stat.c", "\t\tksu_handle_vfs_fstat(fd, &stat->size);\n", "")
+
+          # The v1.1.1 Makefile only computes KSU_VERSION from git when it can find
+          # ../.git relative to drivers/kernelsu, which the symlink layout defeats;
+          # otherwise it falls back to 11998. Pin the real value:
+          # 10000 + rev-list --count v1.1.1 (2651) + 200 = 12851.
+          sub(
+              "KernelSU/kernel/Makefile",
+              "ccflags-y += -DKSU_VERSION=11998",
+              "ccflags-y += -DKSU_VERSION=12851",
+          )
+
+          print("KernelSU-Next v1.1.1 hook patch OK")
+          PYEOF
 
       - name: Install build dependencies
         run: |
@@ -66,6 +161,17 @@ jobs:
           test -f "arch/arm64/configs/${DEFCONFIG}"
           echo "Defconfig: ${DEFCONFIG}"
           make O=out "${DEFCONFIG}"
+          # Manual hooks are already in the source; kprobes hook off.
+          # SUSFS stays off: KernelSU-Next v1.1.1 has no SUSFS 2.1 support.
+          scripts/config --file out/.config \
+            --enable KSU \
+            --disable KSU_KPROBES_HOOK
+          make O=out olddefconfig </dev/null
+          grep -qx 'CONFIG_KSU=y' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_HOOK=y' out/.config
+          ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          ! grep -q 'CONFIG_KSU_MULTI_MANAGER' out/.config
+          grep -E '^CONFIG_KSU' out/.config || true
           make -j"$(nproc)" O=out \
             CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
@@ -97,7 +203,7 @@ jobs:
           ## AnyKernel setup
           # begin properties
           properties() { '
-          kernel.string=LKGeek sdm660 (${DEVICE})
+          kernel.string=LKGeek sdm660 (${DEVICE}) KernelSU-Next v1.1.1
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -121,13 +227,13 @@ jobs:
           write_boot;
           ## end install
           EOF
-          zip -r9 "../artifact/LKGeek-${DEVICE}-AnyKernel3.zip" . -x '*.git*'
-          ls -lh "../artifact/LKGeek-${DEVICE}-AnyKernel3.zip"
+          zip -r9 "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-AnyKernel3.zip" . -x '*.git*'
+          ls -lh "../artifact/LKGeek-${DEVICE}-ksunext-v1.1.1-AnyKernel3.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LKGeek-${{ inputs.device }}-${{ github.run_number }}
+          name: LKGeek-${{ inputs.device }}-ksunext-v1.1.1-${{ github.run_number }}
           path: artifact/
           if-no-files-found: error
           retention-days: 30
