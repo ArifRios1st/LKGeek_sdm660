@@ -116,8 +116,8 @@ jobs:
           '; } # end properties
 
           ## AnyKernel install
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=auto;
+          block=boot;
+          is_slot_device=0;
           ramdisk_compression=auto;
           patch_vbmeta_flag=auto;
 
