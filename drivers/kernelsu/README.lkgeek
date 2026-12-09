@@ -1,5 +1,5 @@
-LKGeek KernelSU-Next v1.1.1 integration
-========================================
+LKGeek KernelSU-Next v1.1.1 + SUSFS v1.5.5 integration
+=======================================================
 
 KernelSU is KernelSU-Next v1.1.1 only (submodule KernelSU,
 pinned to 0d6bdc6364cbfc73517dcfdf7ab23b0ba8045553). The only
@@ -7,11 +7,33 @@ supported manager is the KernelSU-Next v1.1.1 manager
 (single signature, no multi-manager). Initialize with
 git submodule update --init KernelSU before building.
 
-drivers/kernelsu/ contains symlinks into KernelSU/kernel/
-plus a real Makefile with KSU_VERSION pinned to 12851
-(the symlink layout defeats the upstream git version probe,
-which would otherwise fall back to 11998).
+SUSFS is v1.5.5 (the last kernel-4.19 branch of
+simonpunk/susfs4ksu, the version supported by KernelSU-Next
+v1.1.1), replacing the previous kernel-side SUSFS v2.1.0.
+Kernel side: fs/susfs.c, include/linux/susfs.h,
+include/linux/susfs_def.h, plus the 50_add_susfs_in_kernel
+hooks adapted to this tree. fs/sus_su.c and
+include/linux/sus_su.h are present but not built
+(CONFIG_KSU_SUSFS_SUS_SU has no Kconfig symbol and stays off).
+
+Driver side: the 10_enable_susfs_for_ksu patch is vendored
+into drivers/kernelsu/ as real files (the KernelSU submodule
+itself stays pristine): Kconfig, allowlist.c, apk_sign.c,
+apk_sign.h, core_hook.c, kernel_compat.c, kernel_compat.h,
+ksu.c, ksud.c, ksud.h, manager.h, sucompat.c,
+throne_tracker.c, throne_tracker.h, and selinux/rules.c,
+selinux/selinux.c, selinux/selinux.h. Remaining files are
+symlinks into KernelSU/kernel/ (selinux/Makefile,
+selinux/sepolicy.c, selinux/sepolicy.h included). The real
+Makefile keeps KSU_VERSION pinned to 12851 (the symlink
+layout defeats the upstream git version probe, which would
+otherwise fall back to 11998).
 
 Manual hooks are used (CONFIG_KSU=y, KSU_KPROBES_HOOK off).
-SUSFS is disabled: the kernel-side SUSFS is v2.1.0, which
-KernelSU-Next v1.1.1 does not support.
+SUSFS is enabled in the whyred/tulip/wayne perf defconfigs:
+CONFIG_KSU_SUSFS=y with HAS_MAGIC_MOUNT, SUS_PATH, SUS_MOUNT,
+AUTO_ADD_SUS_KSU_DEFAULT_MOUNT, AUTO_ADD_SUS_BIND_MOUNT,
+SUS_KSTAT, TRY_UMOUNT, AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT,
+SPOOF_UNAME, ENABLE_LOG, HIDE_KSU_SUSFS_SYMBOLS,
+SPOOF_CMDLINE_OR_BOOTCONFIG and OPEN_REDIRECT.
+SUS_OVERLAYFS and SUS_SU stay off.
